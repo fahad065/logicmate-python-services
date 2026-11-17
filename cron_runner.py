@@ -34,7 +34,7 @@ def get_active_user_modules(pipeline_type: str = None) -> list[dict]:
             params["pipelineType"] = pipeline_type
 
         resp = requests.get(
-            f"{NESTJS_URL}/usermodules",
+            f"{NESTJS_URL}/userservices",
             headers=headers,
             params=params,
             timeout=15,

@@ -72,7 +72,7 @@ def record_module_run(user_module_id: str, cost: float) -> None:
         return
     try:
         requests.patch(
-            f"{NESTJS_BASE}/usermodules/{user_module_id}/record-run",
+            f"{NESTJS_BASE}/userservices/{user_module_id}/record-run",
             json={"cost": cost},
             headers=HEADERS, timeout=8,
         )
