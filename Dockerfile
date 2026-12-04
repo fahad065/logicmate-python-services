@@ -19,8 +19,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application code
 COPY . .
 
-# Create output directory
-RUN mkdir -p /tmp/nexagent/output
+# Scratch space for running jobs (deleted after each job)
+RUN mkdir -p /tmp/logicmate-jobs
 
 # Expose port
 EXPOSE 8001

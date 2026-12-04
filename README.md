@@ -1,12 +1,15 @@
-# LogicMate — Python Pipeline Services
+# LogicMate — Python job service
 
-> **AI agents working in this repo:** read [`ai/README.md`](ai/README.md)
-> first, then [`CLAUDE.md`](CLAUDE.md). The `ai/` folder documents the
-> database architecture redesign in progress on the `fahad-development`
-> branch — start there to pick that work back up from any environment.
-> `CLAUDE.md` documents the pipeline flow and scalability work already done.
+Runs the heavy work for LogicMate's agents and automations (AI media,
+document reading, long AI tasks), called by the NestJS backend. Customers'
+own AI keys arrive with each job; this service holds none.
 
-FastAPI microservice handling AI pipeline execution (video generation,
-script writing, audio, social posting) for LogicMate's agents and
-automations. Called by the NestJS backend. See `CLAUDE.md` for setup,
-environment variables, and the full pipeline flow.
+Read [`CLAUDE.md`](CLAUDE.md) for the architecture, the run flow and how to
+add a job.
+
+```bash
+pip install -r requirements-dev.txt
+cp .env.example .env      # set PIPELINE_SECRET and BACKEND_API_URL
+uvicorn main:app --port 8001 --reload
+pytest
+```
