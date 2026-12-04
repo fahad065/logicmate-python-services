@@ -36,7 +36,7 @@ class JobRequest(BaseModel):
     userservice_id: str | None = None
     settings: dict = Field(default_factory=dict)
     # The customer's own provider keys for this job only (provider -> key).
-    keys: dict[str, str] = Field(default_factory=dict, repr=False)
+    keys: dict[str, str] = Field(default_factory=dict)
 
 
 @app.get("/health")
