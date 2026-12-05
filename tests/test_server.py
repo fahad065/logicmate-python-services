@@ -43,7 +43,7 @@ def test_refuses_everything_when_secret_not_set(client, monkeypatch):
 
 
 def test_unknown_job(client):
-    r = client.post("/jobs/run", json={**JOB, "job_type": "youtube"}, headers=H)
+    r = client.post("/jobs/run", json={**JOB, "job_type": "no_such_job"}, headers=H)
     assert r.status_code == 400 and "Unknown job type" in r.json()["detail"]
 
 
