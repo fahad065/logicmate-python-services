@@ -1,5 +1,7 @@
 # LogicMate — Python job service
 
+> **Owner rule (2026-12-06):** every new chatbot, agent or automation is reviewed as security, privacy/compliance (GDPR/UK GDPR, UAE PDPL, Kenya DPA), finance (plan limits vs. infrastructure cost) and architecture — see the checklist in the backend CLAUDE.md ("Every new service: review checklist").
+
 The heavy-work service for LogicMate's **agents and automations**. The NestJS
 backend decides *what* runs and *for whom*; this service only does the work
 and reports back. Rebuilt from scratch on 2026-12-04: the old YouTube and
