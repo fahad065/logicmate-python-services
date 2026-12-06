@@ -66,10 +66,13 @@ def run_job(req: JobRequest):
     missing = [k for k in spec.required_keys if not req.keys.get(k)]
     if missing:
         raise HTTPException(status_code=400, detail=f"Missing keys: {', '.join(missing)}")
+    if spec.any_of_keys and not any(req.keys.get(k) for k in spec.any_of_keys):
+        raise HTTPException(status_code=400, detail=f"Needs one of these keys: {', '.join(spec.any_of_keys)}")
+    allowed = set(spec.required_keys) | set(spec.any_of_keys)
     ctx = JobContext(
         job_type=req.job_type, run_id=req.run_id, user_id=req.user_id,
         userservice_id=req.userservice_id, settings=req.settings,
-        _keys={k: v for k, v in req.keys.items() if k in spec.required_keys},
+        _keys={k: v for k, v in req.keys.items() if k in allowed and v},
         reporter=BackendReporter(req.run_id, req.userservice_id),
     )
     runner.submit(spec, ctx)

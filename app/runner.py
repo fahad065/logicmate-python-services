@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import sentry_sdk
 
 from app import config
+from app.ai import AIError
 from app.context import JobCancelled, JobContext, MissingKeyError
 from app.registry import JobSpec
 
@@ -33,9 +34,12 @@ class Runner:
     def _execute(self, spec: JobSpec, ctx: JobContext) -> None:
         try:
             result = spec.run(ctx) or {}
-            ctx.reporter.complete(title=str(result.get("title", "")), cost=ctx.cost)
+            ctx.reporter.complete(title=str(result.get("title", "")), cost=ctx.cost,
+                                  result=result.get("result") if isinstance(result.get("result"), dict) else None)
         except (MissingKeyError, JobCancelled) as e:
             ctx.reporter.fail(str(e))
+        except AIError as e:  # expected (bad key, no credit, unreadable file): no Sentry noise
+            ctx.reporter.fail(e.public_message)
         except Exception as e:  # report every failure; never crash the worker
             log.error("job %s (%s) failed: %s\n%s", ctx.run_id, spec.job_type, e, traceback.format_exc())
             with sentry_sdk.new_scope() as scope:
@@ -43,7 +47,9 @@ class Runner:
                 scope.set_tag("jobType", spec.job_type)
                 scope.set_tag("runId", ctx.run_id)
                 sentry_sdk.capture_exception(e)
-            ctx.reporter.fail(f"Something went wrong: {e}")
+            # Never echo raw exception text to the customer (it can carry
+            # URLs or provider responses); the full error goes to Sentry/logs.
+            ctx.reporter.fail(getattr(e, "public_message", None) or "Something went wrong — please try again.")
         finally:
             ctx.cleanup()
             with self._lock:

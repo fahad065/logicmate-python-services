@@ -20,3 +20,16 @@ MAX_CONCURRENT_JOBS = int(os.getenv("MAX_CONCURRENT_JOBS", "3"))
 # Scratch space for a job's files. Each run gets its own folder, deleted when
 # the job ends. Anything to keep is uploaded (Cloudflare R2) by the job.
 WORK_DIR = os.getenv("WORK_DIR", "/tmp/logicmate-jobs")
+
+# Which model each AI provider uses for document reading (the customer's own
+# key pays for it). Override only to follow a provider's model change.
+AI_MODELS = {
+    "anthropic": os.getenv("ANTHROPIC_MODEL", "claude-opus-5-5"),
+    "openai": os.getenv("OPENAI_MODEL", "gpt-5-mini"),
+    "gemini": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+}
+
+# Tests only: send every AI call to a local fake instead of the provider.
+# Ignored unless APP_ENV=test, so it can never redirect customer keys in
+# production by mistake.
+AI_TEST_BASE_URL = os.getenv("AI_TEST_BASE_URL", "") if os.getenv("APP_ENV") == "test" else ""

@@ -38,9 +38,21 @@ class BackendReporter:
     def log(self, message: str) -> None:
         self._call("PATCH", f"/pipeline-runs/{self.run_id}/log", {"message": message[:2000]})
 
-    def complete(self, title: str = "", cost: float = 0.0) -> None:
-        self._call("PATCH", f"/pipeline-runs/{self.run_id}/status",
-                   {"status": "completed", "title": title, "totalCost": round(cost, 4)})
+    def get(self, path: str) -> dict | None:
+        """A backend endpoint for jobs (pipeline secret). None on any failure."""
+        try:
+            r = requests.get(f"{config.BACKEND_API_URL}{path}",
+                             headers={"x-pipeline-secret": config.PIPELINE_SECRET}, timeout=10)
+            return r.json() if r.status_code < 400 else None
+        except (requests.RequestException, ValueError) as e:
+            log.warning("GET %s failed: %s", path, e)
+            return None
+
+    def complete(self, title: str = "", cost: float = 0.0, result: dict | None = None) -> None:
+        body = {"status": "completed", "title": title, "totalCost": round(cost, 4)}
+        if result is not None:
+            body["result"] = result
+        self._call("PATCH", f"/pipeline-runs/{self.run_id}/status", body)
         if self.userservice_id:
             self._call("PATCH", f"/userservices/{self.userservice_id}/record-run", {"cost": round(cost, 4)})
 

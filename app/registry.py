@@ -11,7 +11,10 @@ class JobSpec:
     title: str
     kind: str                # "agent" | "automation"
     required_keys: tuple[str, ...]
-    run: Callable[[JobContext], dict]   # returns {"title": ..., ...}
+    run: Callable[[JobContext], dict]   # returns {"title": ..., "result": {...}?}
+    # At least one of these keys must be sent (e.g. any AI provider the
+    # customer has). Only keys listed here or in required_keys reach the job.
+    any_of_keys: tuple[str, ...] = ()
 
 
 JOBS: dict[str, JobSpec] = {}

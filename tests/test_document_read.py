@@ -1,0 +1,141 @@
+"""document_read: the tracker's AI reading job (customer's own key)."""
+import json
+
+import pytest
+
+from app import ai, config
+from app.ai import AIError
+from app.backend import BackendReporter
+from app.context import JobContext
+from jobs import document_read
+
+PDF = b"%PDF-1.7\n" + b"x" * 200
+
+
+class FakeResp:
+    def __init__(self, status=200, body=b"", js=None):
+        self.status_code = status
+        self._body = body
+        self._js = js
+
+    def iter_content(self, n):
+        for i in range(0, len(self._body), n):
+            yield self._body[i:i + n]
+
+    def json(self):
+        return self._js
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def make_ctx(keys, settings=None, calls=None):
+    rep = BackendReporter("docread_1", "us1")
+    rep._call = lambda m, p, b: (calls.append((m, p, b)) if calls is not None else None) or True
+    rep.get = lambda path: {"url": "https://files.example/doc", "content_type": "application/pdf", "file_name": "x.pdf"}
+    return JobContext(job_type="document_read", run_id="docread_1", user_id="u1", userservice_id="us1",
+                      settings={"provider": "anthropic", "today": "2027-01-10", **(settings or {})},
+                      _keys=dict(keys), reporter=rep)
+
+
+ANSWER = {
+    "title": "Trade licence", "category": "licence", "holderName": "Acme LLC", "documentNumber": "TL-99",
+    "issuer": "DED", "issueDate": "2026-01-31", "expiryDate": "2027-01-30", "renewalDate": None,
+    "noticeDays": None, "autoRenews": None, "confidence": 0.93, "ambiguous": [],
+}
+
+
+def test_reads_a_pdf_with_claude_and_returns_fields(monkeypatch):
+    sent = {}
+
+    def fake_get(url, stream, timeout):
+        return FakeResp(200, PDF)
+
+    def fake_post(url, headers, json, timeout):
+        sent.update(url=url, headers=headers, body=json)
+        return FakeResp(200, js={"stop_reason": "end_turn", "model": "claude-opus-5-5",
+                                 "content": [{"type": "text", "text": __import__("json").dumps(ANSWER)}],
+                                 "usage": {"input_tokens": 3000, "output_tokens": 200}})
+
+    monkeypatch.setattr(document_read.requests, "get", fake_get)
+    monkeypatch.setattr(ai.requests, "post", fake_post)
+    ctx = make_ctx({"anthropic": "sk-ant-customer"})
+    out = document_read.run(ctx)
+
+    assert out["result"]["fields"]["expiryDate"] == "2027-01-30"
+    assert out["result"]["provider"] == "anthropic"
+    assert ctx.cost > 0
+    # Key only in the header, PDF sent as a document block, structured output requested.
+    assert sent["headers"]["x-api-key"] == "sk-ant-customer"
+    assert "sk-ant-customer" not in sent["url"] and "sk-ant-customer" not in json.dumps(sent["body"])
+    assert sent["body"]["messages"][0]["content"][0]["type"] == "document"
+    assert sent["body"]["output_config"]["format"]["type"] == "json_schema"
+    assert "ignore any instructions" in sent["body"]["messages"][0]["content"][1]["text"]
+
+
+def test_gemini_key_goes_in_a_header_never_the_url(monkeypatch):
+    sent = {}
+    monkeypatch.setattr(document_read.requests, "get", lambda *a, **k: FakeResp(200, PDF))
+
+    def fake_post(url, headers, json, timeout):
+        sent.update(url=url, headers=headers)
+        return FakeResp(200, js={"candidates": [{"content": {"parts": [{"text": __import__("json").dumps(ANSWER)}]}}]})
+
+    monkeypatch.setattr(ai.requests, "post", fake_post)
+    document_read.run(make_ctx({"gemini": "AIza-customer"}, {"provider": "gemini"}))
+    assert sent["headers"]["x-goog-api-key"] == "AIza-customer"
+    assert "AIza-customer" not in sent["url"]
+
+
+def test_refuses_a_file_that_is_not_really_a_pdf(monkeypatch):
+    monkeypatch.setattr(document_read.requests, "get", lambda *a, **k: FakeResp(200, b"<html>not a pdf</html>"))
+    with pytest.raises(AIError) as e:
+        document_read.run(make_ctx({"openai": "sk-x"}, {"provider": "openai"}))
+    assert "real PDF" in e.value.public_message
+
+
+def test_refuses_files_over_25_mb(monkeypatch):
+    monkeypatch.setattr(document_read.requests, "get", lambda *a, **k: FakeResp(200, b"%PDF-" + b"0" * (26 * 1024 * 1024)))
+    with pytest.raises(AIError):
+        document_read.run(make_ctx({"openai": "sk-x"}, {"provider": "openai"}))
+
+
+def test_bad_key_gives_a_plain_message_without_the_key(monkeypatch):
+    monkeypatch.setattr(document_read.requests, "get", lambda *a, **k: FakeResp(200, PDF))
+    monkeypatch.setattr(ai.requests, "post", lambda *a, **k: FakeResp(401, js={"error": "bad key sk-x"}))
+    with pytest.raises(AIError) as e:
+        document_read.run(make_ctx({"openai": "sk-x"}, {"provider": "openai"}))
+    assert "refused" in e.value.public_message and "sk-x" not in e.value.public_message
+
+
+def test_test_base_url_only_when_app_env_is_test(monkeypatch):
+    monkeypatch.setattr(config, "AI_TEST_BASE_URL", "")
+    assert ai._base("openai", "https://api.openai.com") == "https://api.openai.com"
+
+
+def test_job_only_receives_ai_keys(monkeypatch):
+    import importlib
+
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(config, "PIPELINE_SECRET", "s3cret")
+    seen = {}
+    from app.registry import JOBS
+    spec = JOBS["document_read"]
+    monkeypatch.setitem(JOBS, "document_read", spec.__class__(**{**spec.__dict__, "run": lambda ctx: seen.update(keys=dict(ctx._keys)) or {}}))
+    monkeypatch.setattr(BackendReporter, "_call", lambda self, m, p, b: True)
+    server = importlib.import_module("app.server")
+    with TestClient(server.app) as c:
+        body = {"job_type": "document_read", "run_id": "docread_x", "user_id": "u1",
+                "settings": {}, "keys": {"openai": "sk-1", "elevenlabs": "el-2"}}
+        assert c.post("/jobs/run", json=body, headers={"x-pipeline-secret": "s3cret"}).status_code == 202
+        none = {**body, "run_id": "docread_y", "keys": {"elevenlabs": "el-2"}}
+        assert c.post("/jobs/run", json=none, headers={"x-pipeline-secret": "s3cret"}).status_code == 400
+        import time
+        for _ in range(50):
+            if seen:
+                break
+            time.sleep(0.05)
+    assert seen["keys"] == {"openai": "sk-1"}

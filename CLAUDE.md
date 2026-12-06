@@ -61,9 +61,11 @@ app/server.py        GET /health · GET /jobs · POST /jobs/run
 app/runner.py        bounded thread pool, in-flight tracking, shutdown
 app/context.py       JobContext: settings, ctx.key(), step/log/cost, workdir
 app/backend.py       progress reports to the backend
-app/registry.py      JobSpec + register()
+app/registry.py      JobSpec + register() (required_keys, any_of_keys)
+app/ai.py            AI provider calls with the customer's key (Claude/OpenAI/Gemini), safe errors
 jobs/                one module per job; imported in jobs/__init__.py
   selftest.py        no-AI round-trip check
+  document_read.py   Document tracker: read one PDF/photo's dates (fresh 5-min file link from the backend)
 tests/               pytest (pip install -r requirements-dev.txt; pytest)
 ```
 
@@ -79,7 +81,10 @@ tests/               pytest (pip install -r requirements-dev.txt; pytest)
 
 ## Environment (`.env.example`)
 `BACKEND_API_URL` (the backend's `/api/v1` URL), `PIPELINE_SECRET`,
-`MAX_CONCURRENT_JOBS` (default 3), `WORK_DIR`, `SENTRY_DSN` (optional).
+`MAX_CONCURRENT_JOBS` (default 3), `WORK_DIR`, `SENTRY_DSN` (optional),
+`ANTHROPIC_MODEL` / `OPENAI_MODEL` / `GEMINI_MODEL` (optional model overrides).
+Test only: `APP_ENV=test` + `AI_TEST_BASE_URL` point AI calls at the backend
+e2e's fake provider — ignored unless `APP_ENV=test`.
 
 ## Running
 ```bash
