@@ -88,8 +88,10 @@ e2e's fake provider — ignored unless `APP_ENV=test`.
 
 ## Running
 ```bash
-pip install -r requirements-dev.txt
-uvicorn main:app --port 8001 --reload
-pytest
+./run-local.sh        # local: picks Python 3.12/3.11/…/3.9, creates .venv, installs requirements, serves :8001
+pip install -r requirements-dev.txt && pytest
 ```
+Local runs pair with a local backend: backend `.env` `PYTHON_SERVICE_URL=http://localhost:8001`; this `.env` `BACKEND_API_URL=http://localhost:4000/api/v1`; same `PIPELINE_SECRET` in both.
+
+**Python versions (owner runs every agent/automation locally on a Mac):** production is 3.11 (Docker); the code must also run on **3.9**, the Mac system Python. `tests/test_python_compat.py` fails on 3.10+-only syntax anywhere in `app/` or `jobs/` (`X | None` in type hints → `Optional[...]`, `match` statements), so every new job is checked automatically. `main.py` refuses to start below 3.9 with a clear message. A new dependency must support 3.9 too (check its `requires-python`).
 Docker: `Dockerfile` (Python 3.11 + ffmpeg), listens on `$PORT`. Code must also run on Python 3.9 (the Mac system Python): write `Optional[...]`, not `X | None`.

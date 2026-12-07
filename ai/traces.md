@@ -4,6 +4,19 @@ Newest entry first. Append, don't rewrite.
 
 ---
 
+## 2026-12-07 — Runs on Python 3.9 (local Mac) as well as 3.11
+
+The owner runs this service locally on a Mac whose system Python is 3.9; it
+crashed at import (`str | None` in type hints). Switched those to
+`Optional[...]`, added `tests/test_python_compat.py` (AST scan of app/ and
+jobs/ for 3.10+-only syntax, so new jobs can't reintroduce it), a Python
+version check in `main.py`, `run-local.sh` (venv + requirements + uvicorn on
+:8001), `.venv/` in .gitignore, and `requests` 2.32.0 → 2.32.4 (2.32.0 was
+yanked over CVE-2024-35195; 2.32.4 also fixes CVE-2024-47081). 15 tests pass
+on 3.9 and 3.12.
+
+---
+
 ## 2026-12-06 — `document_read` job (Document Expiry & Renewal Tracker)
 
 New job `document_read` (`jobs/document_read.py`) reads one tracked document

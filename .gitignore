@@ -11,3 +11,4 @@ output/
 *.jpg
 *.png
 .DS_Store
+.venv/
