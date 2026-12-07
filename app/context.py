@@ -1,4 +1,5 @@
 """What a job receives: its settings, the customer's keys and a reporter."""
+from typing import Optional
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -20,7 +21,7 @@ class JobContext:
     job_type: str
     run_id: str
     user_id: str
-    userservice_id: str | None
+    userservice_id: Optional[str]
     settings: dict
     _keys: dict = field(repr=False)  # never printed or logged
     reporter: BackendReporter = field(repr=False)

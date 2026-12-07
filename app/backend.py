@@ -1,5 +1,6 @@
 """Reports a run's progress to the backend (the backend owns run records,
 notifications and billing; this service only does the work)."""
+from typing import Optional
 import logging
 
 import requests
@@ -10,7 +11,7 @@ log = logging.getLogger("backend")
 
 
 class BackendReporter:
-    def __init__(self, run_id: str, userservice_id: str | None):
+    def __init__(self, run_id: str, userservice_id: Optional[str]):
         self.run_id = run_id
         self.userservice_id = userservice_id
 
@@ -38,7 +39,7 @@ class BackendReporter:
     def log(self, message: str) -> None:
         self._call("PATCH", f"/pipeline-runs/{self.run_id}/log", {"message": message[:2000]})
 
-    def get(self, path: str) -> dict | None:
+    def get(self, path: str) -> Optional[dict]:
         """A backend endpoint for jobs (pipeline secret). None on any failure."""
         try:
             r = requests.get(f"{config.BACKEND_API_URL}{path}",
@@ -48,7 +49,7 @@ class BackendReporter:
             log.warning("GET %s failed: %s", path, e)
             return None
 
-    def complete(self, title: str = "", cost: float = 0.0, result: dict | None = None) -> None:
+    def complete(self, title: str = "", cost: float = 0.0, result: Optional[dict] = None) -> None:
         body = {"status": "completed", "title": title, "totalCost": round(cost, 4)}
         if result is not None:
             body["result"] = result

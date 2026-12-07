@@ -92,4 +92,4 @@ pip install -r requirements-dev.txt
 uvicorn main:app --port 8001 --reload
 pytest
 ```
-Docker: `Dockerfile` (Python 3.11 + ffmpeg), listens on `$PORT`.
+Docker: `Dockerfile` (Python 3.11 + ffmpeg), listens on `$PORT`. Code must also run on Python 3.9 (the Mac system Python): write `Optional[...]`, not `X | None`.

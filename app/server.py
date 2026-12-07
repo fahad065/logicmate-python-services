@@ -1,4 +1,5 @@
 """HTTP API the backend calls. All job endpoints need `x-pipeline-secret`."""
+from typing import Optional
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -33,7 +34,7 @@ class JobRequest(BaseModel):
     job_type: str
     run_id: str = Field(min_length=1, max_length=200)
     user_id: str
-    userservice_id: str | None = None
+    userservice_id: Optional[str] = None
     settings: dict = Field(default_factory=dict)
     # The customer's own provider keys for this job only (provider -> key).
     keys: dict[str, str] = Field(default_factory=dict)
