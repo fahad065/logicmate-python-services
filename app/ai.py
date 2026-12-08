@@ -26,6 +26,8 @@ class AIError(Exception):
 # Approximate list prices (USD per 1M tokens) to report the customer's cost.
 PRICES = {
     "claude-opus-5-5": (4.0, 20.0),
+    "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-haiku-5-5": (0.10, 0.50),
     "gpt-5-mini": (0.25, 2.0),
     "gemini-2.5-flash": (0.30, 2.50),
 }

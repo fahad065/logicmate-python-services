@@ -82,7 +82,7 @@ tests/               pytest (pip install -r requirements-dev.txt; pytest)
 ## Environment (`.env.example`)
 `BACKEND_API_URL` (the backend's `/api/v1` URL), `PIPELINE_SECRET`,
 `MAX_CONCURRENT_JOBS` (default 3), `WORK_DIR`, `SENTRY_DSN` (optional),
-`ANTHROPIC_MODEL` / `OPENAI_MODEL` / `GEMINI_MODEL` (optional model overrides).
+`ANTHROPIC_MODEL` / `OPENAI_MODEL` / `GEMINI_MODEL` (optional model overrides — add the model to `PRICES` in `app/ai.py` too, or its runs report $0 cost; the backend shows these costs on each service's Overview).
 Test only: `APP_ENV=test` + `AI_TEST_BASE_URL` point AI calls at the backend
 e2e's fake provider — ignored unless `APP_ENV=test`.
 
