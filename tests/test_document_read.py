@@ -309,3 +309,33 @@ def test_a_refused_key_is_not_retried(monkeypatch):
     with pytest.raises(AIError) as e:
         ai.read_document("openai", "sk-x", PDF, "application/pdf", "p", document_read.SCHEMA)
     assert len(sent) == 1 and "refused" in e.value.public_message
+
+
+def test_falls_back_to_the_owners_next_key(monkeypatch):
+    monkeypatch.setattr(document_read.requests, "get", lambda *a, **k: FakeResp(200, PDF))
+    seen = []
+
+    def fake_read(provider, key, data, ct, prompt, schema):
+        seen.append((provider, key))
+        if provider == "openai":
+            raise AIError("Your OpenAI account is out of credit or rate-limited — check it, then read the file again.", 429)
+        return ({"title": "Licence", "category": "licence", "expiryDate": "2030-01-01", "confidence": 0.9, "ambiguous": []},
+                "claude-opus-5-5", 0.01)
+    monkeypatch.setattr(document_read, "read_document", fake_read)
+    calls = []
+    out = document_read.run(make_ctx({"openai": "sk-o", "anthropic": "sk-a"},
+                                     {"provider": "openai", "providers": ["openai", "anthropic"]}, calls))
+    assert seen == [("openai", "sk-o"), ("anthropic", "sk-a")]
+    assert out["result"]["provider"] == "anthropic" and out["result"]["model"] == "claude-opus-5-5"
+
+
+def test_all_keys_failing_lists_each_reason(monkeypatch):
+    monkeypatch.setattr(document_read.requests, "get", lambda *a, **k: FakeResp(200, PDF))
+
+    def fake_read(provider, key, data, ct, prompt, schema):
+        raise AIError(f"{provider} said no.")
+    monkeypatch.setattr(document_read, "read_document", fake_read)
+    with pytest.raises(AIError) as e:
+        document_read.run(make_ctx({"openai": "sk-o", "gemini": "g"}, {"providers": ["gemini", "openai"]}))
+    msg = e.value.public_message
+    assert msg.startswith("None of your AI keys") and msg.index("Gemini:") < msg.index("OpenAI:") and "sk-o" not in msg

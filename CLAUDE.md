@@ -65,7 +65,7 @@ app/registry.py      JobSpec + register() (required_keys, any_of_keys)
 app/ai.py            AI provider calls with the customer's key (Claude/OpenAI/Gemini), safe errors
 jobs/                one module per job; imported in jobs/__init__.py
   selftest.py        no-AI round-trip check
-  document_read.py   Document tracker: read one PDF/photo's dates (fresh 5-min file link from the backend)
+  document_read.py   Document tracker: read one PDF/photo's dates (fresh 5-min file link from the backend); tries the owner's keys in `settings.providers` order (chosen first) and moves to the next key if one fails
 tests/               pytest (pip install -r requirements-dev.txt; pytest)
 ```
 

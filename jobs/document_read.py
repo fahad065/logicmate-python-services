@@ -74,13 +74,21 @@ def _magic_ok(data: bytes, content_type: str) -> bool:
     return False
 
 
+NAMES = {"openai": "OpenAI", "anthropic": "Claude", "gemini": "Gemini"}
+
+
+def _order(ctx: JobContext) -> list:
+    """The owner's keys to try, in order: the backend's list (chosen key first), then any other key sent."""
+    wanted = ctx.settings.get("providers") or [ctx.settings.get("provider")]
+    order = [p for p in wanted if p in PROVIDERS and p in ctx._keys]
+    order += [p for p in PROVIDERS if p in ctx._keys and p not in order]
+    return list(dict.fromkeys(order))
+
+
 def run(ctx: JobContext) -> dict:
-    provider = ctx.settings.get("provider")
-    if provider not in PROVIDERS:
-        provider = next((p for p in PROVIDERS if p in ctx._keys), None)
-    if not provider:
+    order = _order(ctx)
+    if not order:
         raise AIError("Add an OpenAI, Claude or Gemini key under API Keys to read documents.")
-    key = ctx.key(provider)
 
     ctx.step(1, "Opening the document")
     info = ctx.reporter.get(f"/document-tracker/internal/runs/{ctx.run_id}/file")
@@ -104,15 +112,32 @@ def run(ctx: JobContext) -> dict:
         raise AIError("The file doesn't look like a real PDF or photo.")
 
     ctx.step(2, "Reading the dates")
-    fields, model, cost = read_document(provider, key, bytes(data), content_type,
-                                        PROMPT.replace("{today}", str(ctx.settings.get("today", ""))[:10]), SCHEMA)
-    ctx.add_cost(cost)
+    prompt = PROMPT.replace("{today}", str(ctx.settings.get("today", ""))[:10])
+    # Try the owner's keys in turn: if one provider can't read it (no usable model,
+    # key refused, out of credit, provider down…), the next key on file is used.
+    problems = []
+    provider = model = None
+    fields, cost = {}, 0.0
+    for p in order:
+        try:
+            fields, model, cost = read_document(p, ctx.key(p), bytes(data), content_type, prompt, SCHEMA)
+            provider = p
+            break
+        except AIError as e:
+            problems.append(f"{NAMES[p]}: {e.public_message}")
+            if p != order[-1]:
+                ctx.log(f"{NAMES[p]} couldn't read it — trying your {NAMES[order[order.index(p) + 1]]} key.")
     del data
+    if provider is None:
+        if len(problems) == 1:
+            raise AIError(problems[0].split(": ", 1)[1])
+        raise AIError("None of your AI keys could read this file. " + " | ".join(problems)[:900])
+    ctx.add_cost(cost)
 
     confidence = fields.get("confidence")
     ambiguous = [a for a in fields.get("ambiguous") or [] if isinstance(a, str)][:10]
     clean = {k: fields.get(k) for k in SCHEMA["properties"] if k not in ("confidence", "ambiguous")}
-    ctx.log(f"Read with {provider}. Expiry {'found' if clean.get('expiryDate') else 'not found'}"
+    ctx.log(f"Read with {NAMES[provider]} ({model}). Expiry {'found' if clean.get('expiryDate') else 'not found'}"
             f"{'; some dates need checking' if ambiguous else ''}.")
     return {
         "title": f"Read: {str(clean.get('title') or 'document')[:80]}",
