@@ -173,30 +173,121 @@ def _ok_openai(model):
             "usage": {"prompt_tokens": 1000, "completion_tokens": 100}}
 
 
-def test_openai_falls_back_when_the_model_is_not_available(monkeypatch):
+@pytest.fixture(autouse=True)
+def _fresh_model_memory(monkeypatch):
+    ai._working.clear()
+    # No real network in tests: model listing answers "unknown" unless a test says otherwise.
+    monkeypatch.setattr(ai.requests, "get", lambda *a, **k: FakeResp(500, js=None))
+    yield
+    ai._working.clear()
+
+
+class Listing(FakeResp):
+    @property
+    def ok(self):
+        return self.status_code < 400
+
+
+def _no_model(name):
+    return FakeResp(404, js={"error": {"message": f"The model `{name}` does not exist or you do not have access to it."}})
+
+
+def test_openai_picks_a_model_the_key_can_use(monkeypatch):
+    sent = []
+
+    def post(url, headers=None, json=None, timeout=None):
+        sent.append(json["model"])
+        return _no_model(json["model"]) if json["model"] != "gpt-4o-mini" else FakeResp(200, js=_ok_openai("gpt-4o-mini-2024-07-18"))
+    monkeypatch.setattr(ai.requests, "post", post)
+    monkeypatch.setattr(ai.requests, "get", lambda *a, **k: Listing(200, js={"data": [
+        {"id": "whisper-1"}, {"id": "dall-e-3"}, {"id": "gpt-4o-mini"}, {"id": "text-embedding-3-small"}, {"id": "gpt-4o-realtime-preview"}]}))
+    monkeypatch.setitem(config.AI_MODELS, "openai", "gpt-5-mini")
+    fields, model, cost = ai.read_document("openai", "sk-x", PDF, "application/pdf", "p", document_read.SCHEMA)
+    assert sent == ["gpt-5-mini", "gpt-4o-mini"], sent          # never tried audio/image/embedding models
+    assert model == "gpt-4o-mini-2024-07-18" and fields["expiryDate"] == "2030-01-01" and cost > 0
+    # Next file goes straight to the model that worked.
+    sent.clear()
+    ai.read_document("openai", "sk-x", PDF, "application/pdf", "p", document_read.SCHEMA)
+    assert sent == ["gpt-4o-mini"]
+
+
+def test_openai_403_no_model_access_also_falls_back(monkeypatch):
     sent = []
 
     def post(url, headers=None, json=None, timeout=None):
         sent.append(json["model"])
         if json["model"] == "gpt-5-mini":
-            return FakeResp(404, js={"error": {"message": "The model `gpt-5-mini` does not exist or you do not have access to it."}})
+            return FakeResp(403, js={"error": {"message": "Project does not have access to model gpt-5-mini"}})
         return FakeResp(200, js=_ok_openai(json["model"]))
     monkeypatch.setattr(ai.requests, "post", post)
     monkeypatch.setitem(config.AI_MODELS, "openai", "gpt-5-mini")
-    fields, model, cost = ai.read_document("openai", "sk-x", PDF, "application/pdf", "p", document_read.SCHEMA)
-    assert sent == ["gpt-5-mini", "gpt-4.1-mini"] and model == "gpt-4.1-mini"
-    assert fields["expiryDate"] == "2030-01-01" and cost > 0
+    _, model, _ = ai.read_document("openai", "sk-x", PDF, "application/pdf", "p", document_read.SCHEMA)
+    assert sent == ["gpt-5-mini", "gpt-5"] and model == "gpt-5"   # listing unknown → our preferred list
 
 
-def test_openai_gives_a_clear_message_when_no_model_is_available(monkeypatch):
-    monkeypatch.setattr(ai.requests, "post", lambda *a, **k: FakeResp(404, js={"error": {"message": "no access"}}))
+def test_claude_picks_a_model_the_key_can_use(monkeypatch):
+    sent = []
+    ok = {"model": "claude-sonnet-4-5", "stop_reason": "end_turn", "usage": {"input_tokens": 1000, "output_tokens": 100},
+          "content": [{"type": "text", "text": json.dumps({"title": "Lease", "category": "lease", "holderName": None,
+                       "documentNumber": None, "issuer": None, "issueDate": None, "expiryDate": "2031-05-01",
+                       "renewalDate": None, "noticeDays": None, "autoRenews": None, "confidence": 0.8, "ambiguous": []})}]}
+
+    def post(url, headers=None, json=None, timeout=None):
+        sent.append(json["model"])
+        if json["model"] != "claude-sonnet-4-5":
+            return FakeResp(404, js={"type": "error", "error": {"type": "not_found_error", "message": f"model: {json['model']}"}})
+        return FakeResp(200, js=ok)
+    monkeypatch.setattr(ai.requests, "post", post)
+    monkeypatch.setattr(ai.requests, "get", lambda *a, **k: Listing(200, js={"data": [{"id": "claude-sonnet-4-5"}, {"id": "claude-haiku-4-5"}]}))
+    monkeypatch.setitem(config.AI_MODELS, "anthropic", "claude-opus-5-5")
+    fields, model, cost = ai.read_document("anthropic", "sk-ant-x", PDF, "application/pdf", "p", document_read.SCHEMA)
+    assert sent == ["claude-opus-5-5", "claude-sonnet-4-5"] and model == "claude-sonnet-4-5"
+    assert fields["expiryDate"] == "2031-05-01" and cost > 0
+
+
+def test_older_claude_without_structured_output_is_asked_for_plain_json(monkeypatch):
+    bodies = []
+    ok = {"model": "claude-3-5-sonnet-latest", "stop_reason": "end_turn", "usage": {},
+          "content": [{"type": "text", "text": "```json\n" + json.dumps({"title": "Permit", "category": "permit", "holderName": None,
+                       "documentNumber": None, "issuer": None, "issueDate": None, "expiryDate": None, "renewalDate": None,
+                       "noticeDays": None, "autoRenews": None, "confidence": 0.5, "ambiguous": []}) + "\n```"}]}
+
+    def post(url, headers=None, json=None, timeout=None):
+        bodies.append(json)
+        if "output_config" in json:
+            return FakeResp(400, js={"error": {"message": "output_config: Extra inputs are not permitted"}})
+        return FakeResp(200, js=ok)
+    monkeypatch.setattr(ai.requests, "post", post)
+    fields, _, _ = ai.read_document("anthropic", "sk-ant-y", PDF, "application/pdf", "p", document_read.SCHEMA)
+    assert fields["title"] == "Permit" and len(bodies) == 2 and "output_config" not in bodies[1]
+
+
+def test_gemini_picks_a_model_the_key_can_use(monkeypatch):
+    urls = []
+    ok = {"candidates": [{"content": {"parts": [{"text": json.dumps({"title": "ID", "category": "id", "holderName": None,
+          "documentNumber": None, "issuer": None, "issueDate": None, "expiryDate": "2029-02-02", "renewalDate": None,
+          "noticeDays": None, "autoRenews": None, "confidence": 0.9, "ambiguous": []})}]}}], "usageMetadata": {}}
+
+    def post(url, headers=None, json=None, timeout=None):
+        urls.append(url)
+        return FakeResp(200, js=ok) if "gemini-2.0-flash" in url else FakeResp(404, js={"error": {"message": "models/x is not found for API version v1beta"}})
+    monkeypatch.setattr(ai.requests, "post", post)
+    monkeypatch.setattr(ai.requests, "get", lambda *a, **k: Listing(200, js={"models": [
+        {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]},
+        {"name": "models/gemini-2.0-flash", "supportedGenerationMethods": ["generateContent"]}]}))
+    fields, model, _ = ai.read_document("gemini", "AIza-key", PDF, "application/pdf", "p", document_read.SCHEMA)
+    assert model == "gemini-2.0-flash" and fields["expiryDate"] == "2029-02-02" and len(urls) == 2
+
+
+def test_clear_message_when_the_key_can_use_no_model(monkeypatch):
+    monkeypatch.setattr(ai.requests, "post", lambda url, headers=None, json=None, timeout=None: _no_model(json["model"]))
     monkeypatch.setitem(config.AI_MODELS, "openai", "gpt-5-mini")
     with pytest.raises(AIError) as e:
         ai.read_document("openai", "sk-x", PDF, "application/pdf", "p", document_read.SCHEMA)
-    assert "can't use any of the models" in e.value.public_message and "gpt-4o-mini" in e.value.public_message
+    assert "can't use any model that reads documents" in e.value.public_message and "gpt-4o-mini" in e.value.public_message
 
 
-def test_openai_does_not_retry_other_errors(monkeypatch):
+def test_other_errors_are_not_retried_on_other_models(monkeypatch):
     sent = []
 
     def post(url, headers=None, json=None, timeout=None):
@@ -206,3 +297,15 @@ def test_openai_does_not_retry_other_errors(monkeypatch):
     with pytest.raises(AIError):
         ai.read_document("openai", "sk-x", PDF, "application/pdf", "p", document_read.SCHEMA)
     assert len(sent) == 1
+
+
+def test_a_refused_key_is_not_retried(monkeypatch):
+    sent = []
+
+    def post(url, headers=None, json=None, timeout=None):
+        sent.append(json["model"])
+        return FakeResp(401, js={"error": {"message": "Incorrect API key"}})
+    monkeypatch.setattr(ai.requests, "post", post)
+    with pytest.raises(AIError) as e:
+        ai.read_document("openai", "sk-x", PDF, "application/pdf", "p", document_read.SCHEMA)
+    assert len(sent) == 1 and "refused" in e.value.public_message
