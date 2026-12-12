@@ -7,6 +7,7 @@ error message. Provider errors are turned into short, safe messages.
 import base64
 import json
 import logging
+import re
 
 import requests
 
@@ -18,9 +19,16 @@ log = logging.getLogger("ai")
 class AIError(Exception):
     """A provider call failed; `public_message` is safe to show the customer."""
 
-    def __init__(self, public_message: str):
+    def __init__(self, public_message: str, status: int = 0):
         super().__init__(public_message)
         self.public_message = public_message
+        self.status = status
+
+
+# If the customer's OpenAI account can't use the configured model (404 "model does not
+# exist or you do not have access"), try these in turn — every paid account has them and
+# both read PDFs and photos.
+OPENAI_FALLBACKS = ("gpt-4.1-mini", "gpt-4o-mini")
 
 
 # Approximate list prices (USD per 1M tokens) to report the customer's cost.
@@ -29,6 +37,8 @@ PRICES = {
     "claude-sonnet-5-5": (2.0, 10.0),
     "claude-haiku-5-5": (0.10, 0.50),
     "gpt-5-mini": (0.25, 2.0),
+    "gpt-4.1-mini": (0.40, 1.60),
+    "gpt-4o-mini": (0.15, 0.60),
     "gemini-2.5-flash": (0.30, 2.50),
 }
 
@@ -52,12 +62,27 @@ def _post(url: str, headers: dict, body: dict, provider: str) -> dict:
     if r.status_code == 429:
         raise AIError(f"Your {provider} account is out of credit or rate-limited — check it, then read the file again.")
     if r.status_code >= 400:
-        log.warning("%s returned %s", provider, r.status_code)
-        raise AIError(f"{provider} couldn't read this file (error {r.status_code}).")
+        reason = _provider_reason(r)
+        log.warning("%s returned %s: %s", provider, r.status_code, reason)
+        raise AIError(f"{provider} couldn't read this file (error {r.status_code})" + (f": {reason}" if reason else "."), r.status_code)
     try:
         return r.json()
     except ValueError:
         raise AIError(f"{provider} sent an unreadable answer.")
+
+
+def _provider_reason(r) -> str:
+    """The provider's own short error message (never contains the key), cut to 200 characters."""
+    try:
+        body = r.json()
+    except ValueError:
+        return ""
+    err = body.get("error") if isinstance(body, dict) else None
+    msg = err.get("message") if isinstance(err, dict) else (err if isinstance(err, str) else "")
+    msg = " ".join(str(msg or "").split())
+    # Belt and braces: never pass on anything that looks like a key.
+    msg = re.sub(r"(sk-[A-Za-z0-9_\-]{4,}|AIza[0-9A-Za-z_\-]{10,}|[A-Za-z0-9_\-]{32,})", "[hidden]", msg)
+    return msg[:200]
 
 
 def _parse_json(text: str) -> dict:
@@ -108,21 +133,35 @@ def read_document(provider: str, key: str, data: bytes, content_type: str,
         part = ({"type": "file", "file": {"filename": "document.pdf", "file_data": f"data:application/pdf;base64,{b64}"}}
                 if is_pdf else
                 {"type": "image_url", "image_url": {"url": f"data:{content_type};base64,{b64}"}})
-        res = _post(
-            _base("openai", "https://api.openai.com") + "/v1/chat/completions",
-            {"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            {
-                "model": model,
-                "response_format": {"type": "json_schema", "json_schema": {"name": "document", "strict": True, "schema": schema}},
-                "messages": [{"role": "user", "content": [part, {"type": "text", "text": prompt}]}],
-            },
-            "OpenAI",
-        )
+        tried = [model] + [m for m in OPENAI_FALLBACKS if m != model]
+        res = None
+        for i, m in enumerate(tried):
+            try:
+                res = _post(
+                    _base("openai", "https://api.openai.com") + "/v1/chat/completions",
+                    {"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                    {
+                        "model": m,
+                        "response_format": {"type": "json_schema", "json_schema": {"name": "document", "strict": True, "schema": schema}},
+                        "messages": [{"role": "user", "content": [part, {"type": "text", "text": prompt}]}],
+                    },
+                    "OpenAI",
+                )
+                model = m
+                break
+            except AIError as e:
+                if e.status != 404 or i == len(tried) - 1:
+                    if e.status == 404:
+                        raise AIError("Your OpenAI account can't use any of the models we read documents with "
+                                      f"({', '.join(tried)}). Check your OpenAI plan and billing, or choose another AI key on the Overview tab.", 404)
+                    raise
+                log.warning("OpenAI model %s not available for this key, trying %s", m, tried[i + 1])
         choice = (res.get("choices") or [{}])[0].get("message") or {}
         if choice.get("refusal"):
             raise AIError("OpenAI declined to read this file — enter the details by hand.")
         usage = res.get("usage") or {}
-        return _parse_json(choice.get("content", "")), model, _cost(model, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
+        used = res.get("model") or model
+        return _parse_json(choice.get("content", "")), used, _cost(model, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
 
     if provider == "gemini":
         res = _post(

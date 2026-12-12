@@ -139,3 +139,70 @@ def test_job_only_receives_ai_keys(monkeypatch):
                 break
             time.sleep(0.05)
     assert seen["keys"] == {"openai": "sk-1"}
+
+
+def test_provider_error_reason_is_shown_without_the_key(monkeypatch):
+    body = {"error": {"message": "Invalid file   data: the PDF could not be parsed.", "type": "invalid_request_error"}}
+    monkeypatch.setattr(ai.requests, "post", lambda *a, **k: FakeResp(400, js=body))
+    with pytest.raises(AIError) as e:
+        ai.read_document("openai", "sk-secret-key", PDF, "application/pdf", "p", document_read.SCHEMA)
+    msg = e.value.public_message
+    assert "error 400" in msg and "the PDF could not be parsed" in msg and "  " not in msg
+    assert "sk-secret-key" not in msg
+
+
+def test_provider_error_without_a_body_still_gives_a_plain_message(monkeypatch):
+    monkeypatch.setattr(ai.requests, "post", lambda *a, **k: FakeResp(500, js=None))
+    with pytest.raises(AIError) as e:
+        ai.read_document("openai", "sk-x", PDF, "application/pdf", "p", document_read.SCHEMA)
+    assert e.value.public_message == "OpenAI couldn't read this file (error 500)."
+
+
+def test_anything_that_looks_like_a_key_is_hidden_from_the_reason(monkeypatch):
+    body = {"error": {"message": "Bad request for key sk-proj-abcdef123456 and AIzaSyA1234567890abcdef"}}
+    monkeypatch.setattr(ai.requests, "post", lambda *a, **k: FakeResp(400, js=body))
+    with pytest.raises(AIError) as e:
+        ai.read_document("openai", "sk-x", PDF, "application/pdf", "p", document_read.SCHEMA)
+    assert "sk-proj" not in e.value.public_message and "AIza" not in e.value.public_message
+
+
+def _ok_openai(model):
+    return {"model": model, "choices": [{"message": {"content": json.dumps({"title": "Passport", "category": "id", "holderName": None,
+            "documentNumber": None, "issuer": None, "issueDate": None, "expiryDate": "2030-01-01", "renewalDate": None,
+            "noticeDays": None, "autoRenews": None, "confidence": 0.9, "ambiguous": []})}}],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 100}}
+
+
+def test_openai_falls_back_when_the_model_is_not_available(monkeypatch):
+    sent = []
+
+    def post(url, headers=None, json=None, timeout=None):
+        sent.append(json["model"])
+        if json["model"] == "gpt-5-mini":
+            return FakeResp(404, js={"error": {"message": "The model `gpt-5-mini` does not exist or you do not have access to it."}})
+        return FakeResp(200, js=_ok_openai(json["model"]))
+    monkeypatch.setattr(ai.requests, "post", post)
+    monkeypatch.setitem(config.AI_MODELS, "openai", "gpt-5-mini")
+    fields, model, cost = ai.read_document("openai", "sk-x", PDF, "application/pdf", "p", document_read.SCHEMA)
+    assert sent == ["gpt-5-mini", "gpt-4.1-mini"] and model == "gpt-4.1-mini"
+    assert fields["expiryDate"] == "2030-01-01" and cost > 0
+
+
+def test_openai_gives_a_clear_message_when_no_model_is_available(monkeypatch):
+    monkeypatch.setattr(ai.requests, "post", lambda *a, **k: FakeResp(404, js={"error": {"message": "no access"}}))
+    monkeypatch.setitem(config.AI_MODELS, "openai", "gpt-5-mini")
+    with pytest.raises(AIError) as e:
+        ai.read_document("openai", "sk-x", PDF, "application/pdf", "p", document_read.SCHEMA)
+    assert "can't use any of the models" in e.value.public_message and "gpt-4o-mini" in e.value.public_message
+
+
+def test_openai_does_not_retry_other_errors(monkeypatch):
+    sent = []
+
+    def post(url, headers=None, json=None, timeout=None):
+        sent.append(json["model"])
+        return FakeResp(400, js={"error": {"message": "bad file"}})
+    monkeypatch.setattr(ai.requests, "post", post)
+    with pytest.raises(AIError):
+        ai.read_document("openai", "sk-x", PDF, "application/pdf", "p", document_read.SCHEMA)
+    assert len(sent) == 1
