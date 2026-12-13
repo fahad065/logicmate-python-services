@@ -65,6 +65,7 @@ app/registry.py      JobSpec + register() (required_keys, any_of_keys)
 app/ai.py            AI provider calls with the customer's key (Claude/OpenAI/Gemini), safe errors
 jobs/                one module per job; imported in jobs/__init__.py
   selftest.py        no-AI round-trip check
+  invoice_read.py    Invoice & Payment Reminders: read one invoice (party, number, amount, currency, issue/due date — due from payment terms when only "Net 30" is printed — and the customer's email); file from GET /payment-reminders/internal/runs/:runId/file; same key fallback as document_read (shared fetch_file / read_with_fallback)
   document_read.py   Document tracker: read one PDF/photo's dates (fresh 5-min file link from the backend); tries the owner's keys in `settings.providers` order (chosen first) and moves to the next key if one fails
 tests/               pytest (pip install -r requirements-dev.txt; pytest)
 ```

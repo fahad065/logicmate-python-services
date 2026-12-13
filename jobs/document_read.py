@@ -85,13 +85,10 @@ def _order(ctx: JobContext) -> list:
     return list(dict.fromkeys(order))
 
 
-def run(ctx: JobContext) -> dict:
-    order = _order(ctx)
-    if not order:
-        raise AIError("Add an OpenAI, Claude or Gemini key under API Keys to read documents.")
-
-    ctx.step(1, "Opening the document")
-    info = ctx.reporter.get(f"/document-tracker/internal/runs/{ctx.run_id}/file")
+def fetch_file(ctx: JobContext, path: str) -> tuple:
+    """Downloads the file of this run from the backend's fresh 5-minute link
+    (in memory only, at most 25 MB) and checks it really is a PDF or photo."""
+    info = ctx.reporter.get(path)
     if not info or not info.get("url"):
         raise AIError("The file is no longer available.")
     content_type = str(info.get("content_type") or ctx.settings.get("content_type") or "")
@@ -110,28 +107,39 @@ def run(ctx: JobContext) -> dict:
         raise AIError("The file could not be opened.")
     if not _magic_ok(bytes(data), content_type):
         raise AIError("The file doesn't look like a real PDF or photo.")
+    return bytes(data), content_type
 
-    ctx.step(2, "Reading the dates")
-    prompt = PROMPT.replace("{today}", str(ctx.settings.get("today", ""))[:10])
-    # Try the owner's keys in turn: if one provider can't read it (no usable model,
-    # key refused, out of credit, provider down…), the next key on file is used.
+
+def read_with_fallback(ctx: JobContext, order: list, data: bytes, content_type: str, prompt: str, schema: dict) -> tuple:
+    """Tries the owner's keys in turn: if one provider can't read the file (no
+    usable model, key refused, out of credit, provider down…), the next key on
+    file is used. Returns (fields, provider, model, cost)."""
     problems = []
-    provider = model = None
-    fields, cost = {}, 0.0
     for p in order:
         try:
-            fields, model, cost = read_document(p, ctx.key(p), bytes(data), content_type, prompt, SCHEMA)
-            provider = p
-            break
+            fields, model, cost = read_document(p, ctx.key(p), data, content_type, prompt, schema)
+            return fields, p, model, cost
         except AIError as e:
             problems.append(f"{NAMES[p]}: {e.public_message}")
             if p != order[-1]:
                 ctx.log(f"{NAMES[p]} couldn't read it — trying your {NAMES[order[order.index(p) + 1]]} key.")
+    if len(problems) == 1:
+        raise AIError(problems[0].split(": ", 1)[1])
+    raise AIError("None of your AI keys could read this file. " + " | ".join(problems)[:900])
+
+
+def run(ctx: JobContext) -> dict:
+    order = _order(ctx)
+    if not order:
+        raise AIError("Add an OpenAI, Claude or Gemini key under API Keys to read documents.")
+
+    ctx.step(1, "Opening the document")
+    data, content_type = fetch_file(ctx, f"/document-tracker/internal/runs/{ctx.run_id}/file")
+
+    ctx.step(2, "Reading the dates")
+    prompt = PROMPT.replace("{today}", str(ctx.settings.get("today", ""))[:10])
+    fields, provider, model, cost = read_with_fallback(ctx, order, data, content_type, prompt, SCHEMA)
     del data
-    if provider is None:
-        if len(problems) == 1:
-            raise AIError(problems[0].split(": ", 1)[1])
-        raise AIError("None of your AI keys could read this file. " + " | ".join(problems)[:900])
     ctx.add_cost(cost)
 
     confidence = fields.get("confidence")
